@@ -20,13 +20,13 @@ dependencies = [
     "openapi-pydantic>=0.6.0",
     "email-validator>=2.4.0",
     "PyYaml >=6.0.3",
-    "pydantic-settings>=2.16.3",
+    "pydantic-settings>=2.16.4",
 ]
 
 [dependency-groups]
 dev = [
     "ruff>=0.17.6",
-    "djlint>=1.54.2",
+    "djlint>=1.54.5",
     "types-markdown>=3.11.4.20261128",
     "types-PyYAML >=6.0.12",
 ]
