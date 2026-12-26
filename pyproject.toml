@@ -27,7 +27,7 @@ dependencies = [
 dev = [
     "ruff>=0.17.8",
     "djlint>=1.54.9",
-    "types-markdown>=3.11.4.20261128",
+    "types-markdown>=3.11.4.20261217",
     "types-PyYAML >=6.0.12",
 ]
 
