@@ -40,6 +40,7 @@ from helpers import (
     TIMEZONE,
     UniqueList,
     check_if_events_conflict,
+    dedupe,
     event_with_same_name_exists,
     get_dorm_group,
     process_csv_content,
@@ -444,35 +445,6 @@ class Event(APIModel):
             return dt.date() - timedelta(days=1)
         return dt.date()
 
-    @field_validator("dorm", mode="before")
-    @classmethod
-    def validate_dorm(cls, v: object) -> object:
-        """
-        Validates the dorm field. Converts a comma-separated string into a
-        list of dorms, and renames if necessary.
-
-        Args:
-            v (object): The value to validate.
-
-        Returns:
-            object: The validated value.
-        """
-        if isinstance(v, str):
-            v = v.strip()
-            v = (
-                []
-                if v == ""
-                else (
-                    (
-                        dorm
-                        if config.dorms.get(dorm) is None
-                        else (config.dorms[dorm].rename_to or dorm)
-                    )
-                    for dorm in v.split(",")
-                )
-            )
-        return v
-
     @field_validator("start", "end", mode="wrap")
     @classmethod
     def validate_dates(
@@ -498,22 +470,38 @@ class Event(APIModel):
                 return handler(date_val)
             raise
 
-    @field_validator("tags", "group", mode="before")
+    @field_validator("dorm", "tags", "group", mode="before")
     @classmethod
     def validate_comma_lists(cls, v: object) -> object:
         """
-        Validates the tags and group fields. Converts a comma-separated string into a list.
+        Validates the dorm, tags, and group fields. Converts a comma-separated string
+        into a list.
 
         Args:
             v (object): The value to validate.
 
         Returns:
-            object: The validated value, a list of tags or groups.
+            object: The validated value, a list of dorms, tags, or groups.
         """
         if isinstance(v, str):
             v = v.strip()
             return [] if v == "" else v.split(",")
         return v
+
+    @field_validator("dorm", mode="after")
+    @classmethod
+    def rename_dorms(cls, v: UniqueList[str]) -> UniqueList[str]:
+        """
+        Renames dorms based on the configuration. If a dorm has `rename_to` set,
+        it will be renamed to that value.
+
+        Args:
+            v (UniqueList[str]): The value to validate.
+
+        Returns:
+            UniqueList[str]: The validated value, a list of dorms with renamed dorms.
+        """
+        return dedupe(config.get_main_dorm(dorm) for dorm in v)
 
     @field_validator("group", mode="after")
     @classmethod
@@ -533,7 +521,7 @@ class Event(APIModel):
             return v
 
         group_rename_map = config.group_rename_map
-        return [group_rename_map.get(group, group) for group in v]
+        return dedupe(group_rename_map.get(group, group) for group in v)
 
     @field_validator("tags", mode="after")
     @classmethod
@@ -550,7 +538,7 @@ class Event(APIModel):
         """
 
         tag_rename_map = config.tag_rename_map
-        return [tag_rename_map.get(tag, tag) for tag in v]
+        return dedupe(tag_rename_map.get(tag, tag) for tag in v)
 
 
 def process_events_source(source: EventSource) -> list[Event]:
@@ -687,11 +675,13 @@ class APIResponse(APIModel):
     @cached_property
     def _all_events(self) -> list[Event]:
         """List of all events from all event sources, used for processing events"""
-        return [
-            event
-            for source in self._event_sources
-            for event in process_events_source(source)
-        ]
+        return validate_unique_events(
+            [
+                event
+                for source in self._event_sources
+                for event in process_events_source(source)
+            ]
+        )
 
     @computed_field
     @property
@@ -700,7 +690,7 @@ class APIResponse(APIModel):
         return config.name
 
     @computed_field
-    @property
+    @cached_property
     def published(self) -> AwareDatetime:
         """When the API was published, used for display in the booklet and on the website"""
         return datetime.now(UTC)
@@ -808,7 +798,7 @@ class APIResponse(APIModel):
         ]
 
         def create_error_dorm_entry(dorms: list[str], error_string: str) -> None:
-            dorms_list = frozenset(config.get_main_dorm(dorm) for dorm in dorms)
+            dorms_list = tuple(sorted({config.get_main_dorm(dorm) for dorm in dorms}))
             error_key = get_dorm_group(dorms_list)
 
             if event_errors.get(error_key) is None:
@@ -847,6 +837,8 @@ class APIResponse(APIModel):
                 continue
 
             for mandatory_event in mandatory_events:
+                if mandatory_event is event:
+                    continue
                 if check_if_events_conflict(
                     event.start, event.end, mandatory_event.start, mandatory_event.end
                 ):

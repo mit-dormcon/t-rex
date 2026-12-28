@@ -32,7 +32,7 @@ def event_dt_format(start: datetime, end: datetime, groups: list[str] | None = N
     for dt in (start, end):
         if dt.hour == 12 and dt.minute == 0:
             time_strings.append("noon")
-        elif dt.hour == 24 and dt.minute == 0:
+        elif dt.hour == 0 and dt.minute == 0:
             time_strings.append("midnight")
         else:
             if dt.minute == 0:

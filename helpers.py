@@ -5,6 +5,7 @@ Helper functions for processing REX events.
 import csv
 import io
 import urllib.request
+from collections import Counter
 from collections.abc import Hashable
 from functools import cache
 from typing import TYPE_CHECKING, Annotated, TypeVar
@@ -25,7 +26,7 @@ TIMEZONE = ZoneInfo("America/New_York")
 H = TypeVar("H", bound=Hashable)
 
 
-def _validate_unique_list[H: Hashable](v: list[H]) -> list[H]:
+def _validate_unique_list[T: Hashable](v: list[T]) -> list[T]:
     if len(v) != len({*v}):
         raise ValueError("List must be unique")
     return v
@@ -36,6 +37,19 @@ UniqueList = Annotated[
     AfterValidator(_validate_unique_list),
     Field(json_schema_extra={"uniqueItems": True}),
 ]
+
+
+def dedupe[T: Hashable](items: Iterable[T]) -> list[T]:
+    """
+    Removes duplicates while keeping the original order.
+
+    Args:
+        items (Iterable[T]): The items to deduplicate.
+
+    Returns:
+        list[T]: The unique items, in order of first appearance.
+    """
+    return list(dict.fromkeys(items))
 
 
 @cache
@@ -109,8 +123,12 @@ def validate_unique_events(events: Sequence[Event]) -> list[Event]:
     Returns:
         list[Event]: The validated list of unique events.
     """
-    if len(events) != len({event.id for event in events}):
-        raise ValueError("Events must be unique by ID")
+    id_counts = Counter(event.id for event in events)
+    duplicates = [event_id for event_id, count in id_counts.items() if count > 1]
+    if duplicates:
+        raise ValueError(
+            f"Events must be unique by ID, found duplicates: {', '.join(duplicates)}"
+        )
     return list(events)
 
 
