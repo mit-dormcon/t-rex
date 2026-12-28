@@ -20,8 +20,11 @@ def main() -> None:
     """
     Main function to process events and generate the booklet.
     Reads event data from CSV files, validates the events, and generates HTML files
-    for the booklet, index, and errors. Also generates an OpenAPI schema for the API response.
+    for the booklet, index, and errors. Also generates an OpenAPI schema for the API response
+    and a JSON schema for config.toml.
     """
+    config.save_config_schema()
+
     api_response = APIResponse()
 
     api_schema = get_api_schema().model_dump(

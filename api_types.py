@@ -29,12 +29,6 @@ from pydantic import (
     model_validator,
 )
 from pydantic_extra_types import Color
-from pydantic_settings import (
-    BaseSettings,
-    PydanticBaseSettingsSource,
-    SettingsConfigDict,
-    TomlConfigSettingsSource,
-)
 
 from helpers import (
     TIMEZONE,
@@ -50,12 +44,18 @@ from helpers import (
 
 
 class ParentModel(BaseModel):
-    """Base model for all configuration classes."""
+    """Base model for all configuration and API classes."""
 
     model_config = ConfigDict(use_attribute_docstrings=True)
 
 
-class EventSource(ParentModel):
+class ConfigModel(ParentModel):
+    """Base model for all configuration classes. Rejects unknown keys to catch typos."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class EventSource(ConfigModel):
     """
     A source of event data: either a local CSV file or a link to fetch CSV data from.
     """
@@ -133,7 +133,7 @@ class OrientationConfig(EventSource):
     """Whether to include orientation events in the booklet."""
 
 
-class DatesConfig(ParentModel):
+class DatesConfig(ConfigModel):
     """
     Start and end dates of REX, in YYYY-MM-DD
     """
@@ -150,7 +150,7 @@ class DatesConfig(ParentModel):
     """
 
 
-class GroupConfig(ParentModel):
+class GroupConfig(ConfigModel):
     """
     Configuration for a group within a dorm.
     """
@@ -183,7 +183,7 @@ class DormsConfig(GroupConfig):
     """Whether to include the dorm on the cover of the booklet. Defaults to True."""
 
 
-class TagsConfig(ParentModel):
+class TagsConfig(ConfigModel):
     """
     Configuration for tags within the REX system.
     """
@@ -198,14 +198,10 @@ class TagsConfig(ParentModel):
     """Tags that match rename_from will be renamed to this tag in the booklet and on the website"""
 
 
-class Config(BaseSettings):
+class Config(ConfigModel):
     """
     Configuration for the REX API.
     """
-
-    model_config = SettingsConfigDict(
-        use_attribute_docstrings=True, toml_file="config.toml"
-    )
 
     name: Annotated[str, StringConstraints(min_length=1)]
     """Name of the REX season, e.g. 'REX 2025'"""
@@ -284,29 +280,18 @@ class Config(BaseSettings):
         return dorm_main
 
     @classmethod
-    def settings_customise_sources(
-        cls,
-        settings_cls: type[BaseSettings],
-        init_settings: PydanticBaseSettingsSource,
-        env_settings: PydanticBaseSettingsSource,
-        dotenv_settings: PydanticBaseSettingsSource,
-        file_secret_settings: PydanticBaseSettingsSource,
-    ) -> tuple[PydanticBaseSettingsSource, ...]:
+    def load(cls, path: Path = Path("config.toml")) -> Config:
         """
-        Load settings only from config.toml, ignoring init args, env vars, and secrets.
+        Load and validate the configuration from a TOML file.
 
         Args:
-            settings_cls (type[BaseSettings]): The settings class being loaded.
-            init_settings (PydanticBaseSettingsSource): Unused.
-            env_settings (PydanticBaseSettingsSource): Unused.
-            dotenv_settings (PydanticBaseSettingsSource): Unused.
-            file_secret_settings (PydanticBaseSettingsSource): Unused.
+            path (Path, optional): Path to the TOML file. Defaults to `Path("config.toml")`.
 
         Returns:
-            tuple[PydanticBaseSettingsSource, ...]: The TOML config source.
+            Config: The validated configuration.
         """
-        del init_settings, env_settings, dotenv_settings, file_secret_settings
-        return (TomlConfigSettingsSource(settings_cls),)
+        with open(path, "rb") as f:
+            return cls.model_validate(tomllib.load(f))
 
     @classmethod
     def save_config_schema(cls, path: Path = Path("config_schema.json")) -> None:
@@ -320,14 +305,8 @@ class Config(BaseSettings):
         with open(path, "w", encoding="utf-8") as f:
             json.dump(cls.model_json_schema(), f, indent=2)
 
-    def model_post_init(self, _, /) -> None:
-        """
-        Save the JSON schema for the configuration.
-        """
-        self.save_config_schema()
 
-
-config = Config()  # type: ignore
+config = Config.load()
 
 
 class APIModel(ParentModel):
