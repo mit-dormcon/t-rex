@@ -8,11 +8,12 @@ from datetime import UTC, date, datetime, timedelta
 from functools import cached_property
 from operator import attrgetter
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, NamedTuple
 
 from openapi_pydantic import OpenAPI
 from openapi_pydantic.util import PydanticSchema, construct_open_api_with_schema_class
 from pydantic import (
+    AfterValidator,
     AwareDatetime,
     BaseModel,
     ConfigDict,
@@ -22,8 +23,6 @@ from pydantic import (
     HttpUrl,
     PrivateAttr,
     StringConstraints,
-    ValidationError,
-    ValidatorFunctionWrapHandler,
     computed_field,
     field_validator,
     model_validator,
@@ -31,16 +30,34 @@ from pydantic import (
 from pydantic_extra_types import Color
 
 from helpers import (
-    TIMEZONE,
     UniqueList,
+    add_default_timezone,
     check_if_events_conflict,
     dedupe,
     event_with_same_name_exists,
-    get_dorm_group,
     process_csv_content,
     read_csv_content,
     validate_unique_events,
 )
+
+NonEmptyStr = Annotated[str, StringConstraints(min_length=1, strip_whitespace=True)]
+"""String with surrounding whitespace removed, which can't be empty."""
+
+TagStr = Annotated[NonEmptyStr, StringConstraints(to_lower=True)]
+"""Lowercase, non-empty tag name."""
+
+EventDatetime = Annotated[datetime, AfterValidator(add_default_timezone)]
+"""Datetime with timezone (defaults to MIT's)."""
+
+
+class DormErrors(NamedTuple):
+    """Errors found in the events of a dorm (or group of dorms)."""
+
+    contacts: list[str]
+    """Contact emails for the dorms"""
+
+    messages: list[str]
+    """Descriptions of each error"""
 
 
 class ParentModel(BaseModel):
@@ -123,10 +140,7 @@ class OrientationConfig(EventSource):
     events (or leave both unset to disable orientation events entirely.)
     """
 
-    mandatory_tag: Annotated[
-        str,
-        StringConstraints(min_length=1, strip_whitespace=True, to_lower=True),
-    ]
+    mandatory_tag: TagStr
     """Tag used to mark mandatory (blackout) events, used for validation and display."""
 
     include_in_booklet: bool
@@ -330,9 +344,7 @@ class Event(APIModel):
     """Event name"""
 
     dorm: Annotated[
-        UniqueList[
-            Annotated[str, StringConstraints(min_length=1, strip_whitespace=True)]
-        ],
+        UniqueList[NonEmptyStr],
         Field(validation_alias="Dorm", min_length=1),
     ]
     """Dorms hosting the event. While typically a single dorm, this can also be multiple dorms."""
@@ -344,10 +356,10 @@ class Event(APIModel):
     ]
     """Location of the event"""
 
-    start: Annotated[AwareDatetime, Field(validation_alias="Start Date and Time")]
+    start: Annotated[EventDatetime, Field(validation_alias="Start Date and Time")]
     """Event start time"""
 
-    end: Annotated[AwareDatetime, Field(validation_alias="End Date and Time")]
+    end: Annotated[EventDatetime, Field(validation_alias="End Date and Time")]
     """Event end time"""
 
     description: Annotated[
@@ -357,21 +369,11 @@ class Event(APIModel):
     ]
     """Event description, displayed in the booklet"""
 
-    tags: Annotated[
-        UniqueList[
-            Annotated[
-                str,
-                StringConstraints(min_length=1, strip_whitespace=True, to_lower=True),
-            ]
-        ],
-        Field(validation_alias="Tags"),
-    ]
+    tags: Annotated[UniqueList[TagStr], Field(validation_alias="Tags")]
     """Tags associated with the event, used for filtering and display"""
 
     group: Annotated[
-        UniqueList[
-            Annotated[str, StringConstraints(min_length=1, strip_whitespace=True)]
-        ],
+        UniqueList[NonEmptyStr],
         Field(validation_alias="Group", exclude_if=lambda v: len(v) < 1),
     ]
     """Subcommunities running/hosting the event"""
@@ -397,23 +399,18 @@ class Event(APIModel):
     @cached_property
     def emoji(self) -> UniqueList[str]:
         """List of emojis associated with the event, used for display in the booklet"""
-        emojis: UniqueList[str] = []
+        return [
+            emoji
+            for tag in self.tags
+            if tag in config.tags and (emoji := config.tags[tag].emoji)
+        ]
 
-        for tag in self.tags:
-            if tag in config.tags and config.tags[tag].emoji:
-                emoji = config.tags[tag].emoji
-                if isinstance(emoji, str):
-                    emojis.append(emoji)
-
-        return emojis
-
-    def get_date_bucket(self, cutoff: int):
+    def get_date_bucket(self, cutoff: int) -> date:
         """
         Returns the date that an event "occurs" on. This method treats all events starting
-        before `hour_cutoff` as occurring on the date before.
+        before `cutoff` as occurring on the date before.
 
         Args:
-            event (Event): The event to get the date bucket for.
             cutoff (int): The hour cutoff to determine the date bucket.
 
         Returns:
@@ -423,31 +420,6 @@ class Event(APIModel):
         if dt.hour < cutoff:
             return dt.date() - timedelta(days=1)
         return dt.date()
-
-    @field_validator("start", "end", mode="wrap")
-    @classmethod
-    def validate_dates(
-        cls, value: Any, handler: ValidatorFunctionWrapHandler
-    ) -> AwareDatetime:
-        """
-        Validates the date fields. Adds a timezone if not present in input data
-
-        Args:
-            value (Any): The value to validate.
-            handler (ValidatorFunctionWrapHandler): The handler to use for validation.
-
-        Returns:
-            AwareDatetime: The validated value, a timezone-aware datetime object.
-        """
-        try:
-            return handler(value)
-        except ValidationError as err:
-            # try adding a timezone
-            if err.errors()[0]["type"] == "timezone_aware":
-                error_input: str = err.errors()[0]["input"]
-                date_val = datetime.fromisoformat(error_input).replace(tzinfo=TIMEZONE)
-                return handler(date_val)
-            raise
 
     @field_validator("dorm", "tags", "group", mode="before")
     @classmethod
@@ -484,7 +456,7 @@ class Event(APIModel):
 
     @field_validator("group", mode="after")
     @classmethod
-    def rename_groups(cls, v: UniqueList[str] | None) -> UniqueList[str] | None:
+    def rename_groups(cls, v: UniqueList[str]) -> UniqueList[str]:
         """
         Renames groups based on the configuration. If a group matches `rename_from`,
         it will be renamed to the corresponding group.
@@ -495,9 +467,6 @@ class Event(APIModel):
         Returns:
             UniqueList[str]: The validated value, a list of tags with renamed tags.
         """
-
-        if v is None:
-            return v
 
         group_rename_map = config.group_rename_map
         return dedupe(group_rename_map.get(group, group) for group in v)
@@ -692,7 +661,7 @@ class APIResponse(APIModel):
     @cached_property
     def dorms(
         self,
-    ) -> UniqueList[Annotated[str, StringConstraints(strip_whitespace=True)]]:
+    ) -> UniqueList[str]:
         """List of dorms in the REX system, used for display in the booklet and on the website"""
         dorms_set = {dorm for event in self.events for dorm in event.dorm}
         return sorted(dorms_set, key=str.lower)
@@ -701,9 +670,7 @@ class APIResponse(APIModel):
     @cached_property
     def groups(
         self,
-    ) -> dict[
-        str, UniqueList[Annotated[str, StringConstraints(strip_whitespace=True)]]
-    ]:
+    ) -> dict[str, UniqueList[str]]:
         """
         Dictionary mapping dorms to their groups.
 
@@ -726,9 +693,7 @@ class APIResponse(APIModel):
     @cached_property
     def tags(
         self,
-    ) -> UniqueList[
-        Annotated[str, StringConstraints(strip_whitespace=True, to_lower=True)]
-    ]:
+    ) -> UniqueList[str]:
         """List of tags in the REX system, used for display in the booklet and on the website"""
         tags_set = {tag for event in self.events for tag in event.tags}
         return sorted(tags_set, key=str.lower)
@@ -751,19 +716,16 @@ class APIResponse(APIModel):
         """End date of REX, used for display in the booklet and on the website"""
         return config.dates.end
 
-    def get_invalid_events(self) -> dict[str, tuple[list[str], list[str]]]:
+    def get_invalid_events(self) -> dict[str, DormErrors]:
         """
         Get list of error messages for invalid events.
 
-        Formatted as a dict, with dorms as the key and
-        a tuple of the contact emails and list of events as the value.
-
         Returns:
-            dict[str, tuple[list[str], list[str]]]: A dictionary with dorms as the key
-            and a tuple of the contact emails and list of events as the value.
+            dict[str, DormErrors]: A dictionary mapping dorms to their contact emails
+            and error messages.
         """
 
-        event_errors: dict[str, tuple[list[str], list[str]]] = {}
+        event_errors: dict[str, DormErrors] = {}
 
         api_events = self._all_events
         extra_events = self._orientation_events
@@ -777,8 +739,8 @@ class APIResponse(APIModel):
         ]
 
         def create_error_dorm_entry(dorms: list[str], error_string: str) -> None:
-            dorms_list = tuple(sorted({config.get_main_dorm(dorm) for dorm in dorms}))
-            error_key = get_dorm_group(dorms_list)
+            dorms_list = sorted({config.get_main_dorm(dorm) for dorm in dorms})
+            error_key = ", ".join(dorms_list)
 
             if event_errors.get(error_key) is None:
                 contact_emails = list[str]()
@@ -793,12 +755,9 @@ class APIResponse(APIModel):
                                 contact_emails.append(dormconfig.contact)
                                 break
 
-                event_errors[error_key] = (
-                    contact_emails,
-                    [],
-                )
+                event_errors[error_key] = DormErrors(contact_emails, [])
 
-            event_errors[error_key][1].append(error_string)
+            event_errors[error_key].messages.append(error_string)
 
         for event in api_events:
             if event.end < event.start:
@@ -818,9 +777,7 @@ class APIResponse(APIModel):
             for mandatory_event in mandatory_events:
                 if mandatory_event is event:
                     continue
-                if check_if_events_conflict(
-                    event.start, event.end, mandatory_event.start, mandatory_event.end
-                ):
+                if check_if_events_conflict(event, mandatory_event):
                     event_date = " on " + event.get_date_bucket(
                         config.dates.hour_cutoff
                     ).strftime("%x")
@@ -844,7 +801,7 @@ class APIResponse(APIModel):
         return event_errors
 
 
-def get_api_schema():
+def get_api_schema() -> OpenAPI:
     """
     Returns an OpenAPI schema for the APIResponse model.
 
@@ -856,7 +813,6 @@ def get_api_schema():
 
     open_api = OpenAPI.model_validate(
         {
-            "openapi": "3.1.1",
             "info": {
                 "title": "T-REX",
                 "summary": "The DormCon REX API!",
@@ -877,7 +833,6 @@ def get_api_schema():
                 "description": "Documentation on DormCon site",
                 "url": "https://dormcon.mit.edu/rex/api",
             },
-            "jsonSchemaDialect": "https://spec.openapis.org/oas/3.1/dialect/2024-11-10",
             "paths": {
                 "/api.json": {
                     "get": {

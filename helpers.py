@@ -7,7 +7,6 @@ import io
 import urllib.request
 from collections import Counter
 from collections.abc import Hashable
-from functools import cache
 from typing import TYPE_CHECKING, Annotated, TypeVar
 from zoneinfo import ZoneInfo
 
@@ -52,46 +51,31 @@ def dedupe[T: Hashable](items: Iterable[T]) -> list[T]:
     return list(dict.fromkeys(items))
 
 
-@cache
-def check_if_events_conflict(
-    event_one_start: datetime,
-    event_one_end: datetime,
-    event_two_start: datetime,
-    event_two_end: datetime,
-) -> bool:
+def add_default_timezone(dt: datetime) -> datetime:
+    """
+    Treats datetime as in MIT's timezone if it has no timezone.
+
+    Args:
+        dt (datetime): The datetime to check.
+
+    Returns:
+        datetime: The timezone-aware datetime.
+    """
+    return dt.replace(tzinfo=TIMEZONE) if dt.tzinfo is None else dt
+
+
+def check_if_events_conflict(event_one: Event, event_two: Event) -> bool:
     """
     Checks if two events conflict with each other.
 
     Args:
-        event_one_start (datetime): The start time of the first event.
-        event_one_end (datetime): The end time of the first event.
-        event_two_start (datetime): The start time of the second event.
-        event_two_end (datetime): The end time of the second event.
+        event_one (Event): The first event.
+        event_two (Event): The second event.
 
     Returns:
         bool: True if the events conflict, False otherwise.
     """
-
-    return (
-        (event_two_start <= event_one_start < event_two_end)
-        or (event_two_start < event_one_end <= event_two_end)
-        or (event_one_start <= event_two_start < event_one_end)
-        or (event_one_start < event_two_end <= event_one_end)
-    )
-
-
-@cache
-def get_dorm_group(dorms: Iterable[str]) -> str:
-    """
-    Returns a comma-separated string from a list of dorm names.
-
-    Args:
-        dorms (Iterable[str]): A list of dorm names.
-
-    Returns:
-        str: A comma-separated string of dorm names.
-    """
-    return ", ".join(dorms)
+    return event_one.start < event_two.end and event_two.start < event_one.end
 
 
 def event_with_same_name_exists(event: Event, events: Iterable[Event]) -> bool:

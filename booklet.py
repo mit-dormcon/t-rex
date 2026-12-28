@@ -8,18 +8,19 @@ It also includes functions to format event dates and handle errors.
 
 from datetime import datetime
 from operator import attrgetter
-from zoneinfo import ZoneInfo
 
 import jinja2
 import markdown
 
-from api_types import APIResponse, Config, Event
+from api_types import APIResponse, Config, DormErrors, Event
+from helpers import TIMEZONE
 
 env = jinja2.Environment(loader=jinja2.FileSystemLoader("templates"), autoescape=True)
-eastern = ZoneInfo("America/New_York")
 
 
-def event_dt_format(start: datetime, end: datetime, groups: list[str] | None = None):
+def event_dt_format(
+    start: datetime, end: datetime, groups: list[str] | None = None
+) -> str:
     """
     Formats the time string that gets displayed on the booklet
     """
@@ -95,7 +96,7 @@ def generate_booklet(api: APIResponse, config: Config) -> str:
 
     tours.sort(key=attrgetter("start", "end"))
 
-    published_string = api.published.astimezone(eastern).strftime(
+    published_string = api.published.astimezone(TIMEZONE).strftime(
         "%B %d, %Y at %I:%M %p"
     )
 
@@ -150,13 +151,13 @@ def generate_index() -> str:
     return env.get_template("template.html").render(content=content, **metadata)
 
 
-def generate_errors(errors: dict[str, tuple[list[str], list[str]]], name: str) -> str:
+def generate_errors(errors: dict[str, DormErrors], name: str) -> str:
     """
     Generates the error page using the template at templates/errors.html
 
     Args:
-        errors (dict[str, tuple[list[str], list[str]]]):
-            A dictionary mapping event names to a tuple of (contact_emails, list_of_errors).
+        errors (dict[str, DormErrors]):
+            A dictionary mapping dorms to their contact emails and error messages.
 
         name (str): The name of the event.
 

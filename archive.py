@@ -36,7 +36,7 @@ class LocalAssetFinder(HTMLParser):
         images (list[tuple[str, str]]): Local <img> tags.
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__()
         self.stylesheets: list[tuple[str, str]] = []
         self.images: list[tuple[str, str]] = []
@@ -164,7 +164,7 @@ def clean_booklet(booklet: Path) -> str:
     return content
 
 
-def main():
+def main() -> None:
     """
     Archives the current booklet to static/archive/<year>.html.
 
