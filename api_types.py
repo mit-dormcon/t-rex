@@ -21,7 +21,6 @@ from pydantic import (
     Field,
     FilePath,
     HttpUrl,
-    PrivateAttr,
     StringConstraints,
     computed_field,
     field_validator,
@@ -507,75 +506,14 @@ def process_events_source(source: EventSource) -> list[Event]:
 class ColorsAPIResponse(APIModel):
     """API response for colors used in the REX system."""
 
-    _api_response: APIResponse | None = PrivateAttr(default=None)
+    dorms: dict[str, Color]
+    """Colors for dorms, used for display in the booklet and on the website"""
 
-    @classmethod
-    def for_response(cls, api_response: APIResponse) -> ColorsAPIResponse:
-        """
-        Create the colors response for an API response.
+    groups: dict[str, dict[str, Color]]
+    """Colors for groups within dorms, used for display in the booklet and on the website"""
 
-        Args:
-            api_response (APIResponse): The response whose dorms, groups, and tags
-                determine which colors are included.
-
-        Returns:
-            ColorsAPIResponse: The colors response.
-        """
-        colors_response = cls()
-        colors_response._api_response = api_response
-        return colors_response
-
-    @computed_field
-    @property
-    def dorms(self) -> dict[str, Color]:
-        """Colors for dorms, used for display in the booklet and on the website"""
-        if self._api_response is None:
-            return {}
-
-        api_dorms = self._api_response.dorms
-        result: dict[str, Color] = {}
-        for dorm, dorm_val in config.dorms.items():
-            renamed = dorm_val.rename_to or dorm
-            if renamed in api_dorms:
-                result[renamed] = dorm_val.color
-        return result
-
-    @computed_field
-    @property
-    def groups(self) -> dict[str, dict[str, Color]]:
-        """Colors for groups within dorms, used for display in the booklet and on the website"""
-        if self._api_response is None:
-            return {}
-
-        api_dorms = self._api_response.dorms
-        api_groups = self._api_response.groups
-        result: dict[str, dict[str, Color]] = {}
-        for dorm, dorm_val in config.dorms.items():
-            if not dorm_val.groups:
-                continue
-            renamed = dorm_val.rename_to or dorm
-            if renamed not in api_dorms:
-                continue
-            allowed_groups = api_groups.get(renamed, [])
-            result[renamed] = {
-                group: group_val.color
-                for group, group_val in dorm_val.groups.items()
-                if group in allowed_groups
-            }
-        return result
-
-    @computed_field
-    @property
-    def tags(self) -> dict[str, Color]:
-        """Colors for tags, used for display in the booklet and on the website"""
-        if self._api_response is None:
-            return {}
-
-        return {
-            tag: tag_val.color
-            for tag, tag_val in config.tags.items()
-            if tag_val.color and tag in self._api_response.tags
-        }
+    tags: dict[str, Color]
+    """Colors for tags, used for display in the booklet and on the website"""
 
 
 class APIResponse(APIModel):
@@ -699,10 +637,32 @@ class APIResponse(APIModel):
         return sorted(tags_set, key=str.lower)
 
     @computed_field
-    @property
+    @cached_property
     def colors(self) -> ColorsAPIResponse:
         """Colors used in the REX system, used for display in the booklet and on the website."""
-        return ColorsAPIResponse.for_response(self)
+        dorms = {
+            renamed: dorm_config
+            for dorm, dorm_config in config.dorms.items()
+            if (renamed := dorm_config.rename_to or dorm) in self.dorms
+        }
+
+        return ColorsAPIResponse(
+            dorms={dorm: dorm_config.color for dorm, dorm_config in dorms.items()},
+            groups={
+                dorm: {
+                    group: group_config.color
+                    for group, group_config in dorm_config.groups.items()
+                    if group in self.groups.get(dorm, [])
+                }
+                for dorm, dorm_config in dorms.items()
+                if dorm_config.groups
+            },
+            tags={
+                tag: tag_config.color
+                for tag, tag_config in config.tags.items()
+                if tag in self.tags
+            },
+        )
 
     @computed_field
     @property
